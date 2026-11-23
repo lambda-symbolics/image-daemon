@@ -220,6 +220,46 @@
            (ignore-errors (close stream)))
          (ignore-errors (eval-endpoint-stop endpoint)))))))
 
+(-> test-eval-client-quiescence () t)
+(defun test-eval-client-quiescence ()
+  "Stop endpoint readers with an open connection, a partial frame, or a closed peer."
+  (eval-tests--with-root
+   "client-quiescence"
+   (lambda (root)
+     (eval-tests--write-token root "quiescence-token")
+     (dolist (transport '(:tcp #-win32 :unix))
+       (dolist (state '(:open :partial :closed))
+         (dotimes (attempt 8)
+           (let ((endpoint (eval-tests--endpoint root :transport transport :evaluation-timeout 10))
+                 (stream   nil))
+             (unwind-protect
+                  (progn
+                    (eval-endpoint-start endpoint)
+                    (setf stream (nth-value 1 (eval-tests--connect endpoint "quiescence-token")))
+                    (check (eq (getf (rest (eval-call stream "42" :maximum-frame-size 65536)) :status)
+                               ':ok)
+                           "the ~A client is authenticated before shutdown" transport)
+                    (case state
+                      (:partial
+                       (write-sequence #(0 0) stream)
+                       (finish-output stream))
+                      (:closed
+                       (close stream)
+                       (setf stream nil)))
+                    (let ((threads
+                            (sb-thread:with-mutex ((image-daemon::eval-endpoint-lock endpoint))
+                              (list* (image-daemon::eval-endpoint-listener-thread endpoint)
+                                     (eval-endpoint-evaluator-thread endpoint)
+                                     (copy-list (image-daemon::eval-endpoint-client-threads endpoint))))))
+                      (eval-endpoint-stop endpoint)
+                      (check (and (notany #'sb-thread:thread-alive-p threads)
+                                  (null (image-daemon::eval-endpoint-client-sockets endpoint)))
+                             "~A ~A client shutdown reaps every endpoint thread, attempt ~D"
+                             transport state attempt)))
+               (when stream
+                 (ignore-errors (close stream)))
+               (ignore-errors (eval-endpoint-stop endpoint))))))))))
+
 #-win32
 (-> test-eval-unix-paths () t)
 #-win32

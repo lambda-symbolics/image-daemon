@@ -204,6 +204,7 @@
   (test-eval-configuration)
   (test-eval-debugger-hook)
   (test-eval-lifecycle)
+  (test-eval-client-quiescence)
   #-win32 (test-eval-unix-paths)
   (test-eval-token-file)
   (test-eval-client-bounds)

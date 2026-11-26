@@ -174,7 +174,7 @@ start until DAEMON-RUNTIME-START."
 
 (-> daemon-runtime--handle-client (daemon-runtime sb-bsd-sockets:socket) t)
 (defun daemon-runtime--handle-client (runtime socket)
-  "Read one authenticated request, then close and unregister SOCKET on every exit."
+  "Serve one authenticated request and contain serious conditions in the request thread."
   (let ((stream                         nil)
         (*daemon-client-transport-lock* (daemon-runtime-lock runtime)))
     (unwind-protect
@@ -190,21 +190,27 @@ start until DAEMON-RUNTIME-START."
                      (daemon-write-packet stream '(:runtime-notified))
                      (funcall (daemon-runtime-request-function runtime)
                               runtime request :socket socket :stream stream))))
-           (error (condition)
-             (when stream
-               ; mallet:suppress no-ignore-errors -- the client may be gone, and its request failed either way
-               (ignore-errors
-                (daemon-write-packet
-                 stream (daemon-runtime-error-response runtime condition))))))
+          (serious-condition (condition)
+            (when stream
+              (handler-case
+                  (daemon-write-packet
+                   stream (daemon-runtime-error-response runtime condition))
+                (serious-condition () nil)))))
       (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
-        ;; SOCKET-CLOSE consults the cached stream before closing its descriptor.
-        ;; A raw shutdown here could target a descriptor already reused after detach.
-        ; mallet:suppress no-ignore-errors -- cleanup unregisters the client even when its socket close fails
-        (ignore-errors (sb-bsd-sockets:socket-close socket :abort t))
-        (setf (daemon-runtime-client-threads runtime)
-              (delete (bordeaux-threads:current-thread) (daemon-runtime-client-threads runtime))
-              (daemon-runtime-client-sockets runtime)
-              (delete socket (daemon-runtime-client-sockets runtime)))))))
+        ;; Closing through SOCKET-CLOSE respects stream ownership after detach.
+        ;; If closing fails, leave the socket registered for shutdown to retry.
+        (let ((closed-p nil))
+          (unwind-protect
+               (handler-case
+                   (progn
+                    (sb-bsd-sockets:socket-close socket :abort t)
+                    (setf closed-p t))
+                 (serious-condition () nil))
+            (setf (daemon-runtime-client-threads runtime)
+                  (delete (bordeaux-threads:current-thread) (daemon-runtime-client-threads runtime)))
+            (when closed-p
+              (setf (daemon-runtime-client-sockets runtime)
+                    (delete socket (daemon-runtime-client-sockets runtime))))))))))
 
 (-> daemon-runtime-notify (daemon-runtime) boolean)
 (defun daemon-runtime-notify (runtime)

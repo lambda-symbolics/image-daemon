@@ -23,6 +23,9 @@
   (declare (ignore runtime condition))
   '(:hook-error :seen t))
 
+(define-condition request-test-serious-condition (serious-condition) ()
+  (:documentation "A serious request failure that is not an ERROR."))
+
 (-> test-registry () t)
 (defun test-registry ()
   "Exercise ownership, malformed records, reconciliation and compare-and-delete."
@@ -212,9 +215,13 @@
                                   (uiop/stream:temporary-directory))))
     (labels ((respond (runtime request &key socket stream)
                (declare (ignore runtime socket))
-               (if (eq (getf (rest request) :operation) ':explode)
-                   (daemon-fail :message "dispatch failed" :operation ':dispatch)
-                   (daemon-write-packet stream '(:ok :hook t))))
+               (case (getf (rest request) :operation)
+                 (:explode
+                  (daemon-fail :message "dispatch failed" :operation ':dispatch))
+                 (:serious-failure
+                  (error 'request-test-serious-condition))
+                 (otherwise
+                  (daemon-write-packet stream '(:ok :hook t)))))
 
              (call (request)
                (multiple-value-bind (socket stream)
@@ -257,6 +264,14 @@
                                    :token "capability" :operation :explode))
                            '(:hook-error :seen t))
                     "custom error responses handle callback failures")
+             (check (equal (call '(:custom-request :version 999
+                                   :token "capability" :operation :serious-failure))
+                           '(:hook-error :seen t))
+                    "the error response handles a serious request failure")
+             (check (equal (call '(:custom-request :version 999
+                                   :token "capability" :operation :status))
+                           '(:ok :hook t))
+                    "the listener serves the next request")
              (check (daemon-request-valid-p
                      '(:custom-request :version 999 :token "capability"
                        :operation :status)

@@ -128,6 +128,60 @@
      :error-function (lambda (condition) (push condition seen))))
   t)
 
+(-> test-runtime-transient-admission () t)
+(defun test-runtime-transient-admission ()
+  "Test that transient admission failures do not replace the listener."
+  (call-with-restart-runtime
+   (lambda (runtime)
+     (let ((accept          (fdefinition 'sb-bsd-sockets:socket-accept))
+           (start-thread    (fdefinition 'bordeaux-threads:make-thread))
+           (failed-socket   nil)
+           (accept-attempts 0)
+           (spawn-failed    (sb-thread:make-semaphore :count 0)))
+       (call-with-replacements
+        (list
+         (list 'sb-bsd-sockets:socket-accept
+               (lambda (listener)
+                 (case (incf accept-attempts)
+                   (1
+                    nil)
+                   (2
+                    (error 'sb-bsd-sockets:socket-error
+                           :syscall "accept"
+                           :errno   #-win32 sb-posix:emfile #+win32 10024))
+                   (3
+                    (setf failed-socket (funcall accept listener)))
+                   (otherwise
+                    (funcall accept listener)))))
+         (list 'bordeaux-threads:make-thread
+               (lambda (function &rest arguments)
+                 (if (and failed-socket
+                          (eq (bordeaux-threads:current-thread)
+                              (daemon-runtime-server-thread runtime))
+                          (= accept-attempts 3))
+                     (progn
+                      (sb-thread:signal-semaphore spawn-failed)
+                      (error 'simple-error))
+                     (apply start-thread function arguments)))))
+        (lambda ()
+          (daemon-runtime-start runtime)
+          (let ((generation (daemon-runtime-server-thread runtime))
+                (port       (daemon-runtime-port runtime)))
+            (multiple-value-bind (socket stream) (daemon-connect port)
+              (declare (ignore stream))
+              (unwind-protect
+                   (progn
+                    (check (sb-thread:wait-on-semaphore spawn-failed :timeout 2)
+                           "the first connection reaches request thread creation")
+                    (check (eq (first (daemon-call port (daemon-runtime-token runtime) ':status)) ':ok)
+                           "the listener serves a request after transient failures")
+                    (check (minusp (sb-bsd-sockets:socket-file-descriptor failed-socket))
+                           "the accepted socket closes after thread creation fails")
+                    (check (eq generation (daemon-runtime-server-thread runtime))
+                           "admission retries use the original listener thread"))
+                (sb-bsd-sockets:socket-close socket :abort t)))))))))
+  t)
+
 (-> test-runtime-restart-retains-client () t)
 (defun test-runtime-restart-retains-client ()
   "Keep an accepted client's thread and transport across listener replacement."

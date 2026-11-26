@@ -192,6 +192,7 @@
   (test-runtime-timer-restart)
   (test-runtime-persistent-timer-failure)
   (test-runtime-closed-listener-restart)
+  (test-runtime-transient-admission)
   (test-runtime-restart-retains-client)
   (test-runtime-restart-stop-race)
   (test-runtime-restart-rollback)

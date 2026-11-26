@@ -72,9 +72,11 @@
                       (daemon-runtime-listener runtime)
                       thread (bordeaux-threads:thread-alive-p thread)))))))
 
-(-> daemon-runtime-record (daemon-runtime) list)
-(defun daemon-runtime-record (runtime)
-  "Return RUNTIME's current private discovery record."
+(defgeneric daemon-runtime-record (runtime)
+  (:documentation "Return the complete discovery record for RUNTIME."))
+
+(defmethod daemon-runtime-record ((runtime daemon-runtime))
+  "Return the base discovery record for RUNTIME."
   (daemon-registry-record :identifier (daemon-runtime-identifier runtime)
                           :token      (daemon-runtime-token runtime)
                           :port       (daemon-runtime-port runtime)
@@ -253,7 +255,7 @@ start or update live; notification wakes a blocked listener after publication."
   "Call a host timer FUNCTION, retaining its failure as a timer condition's cause."
   (handler-case
       (funcall function runtime)
-    (error (condition)
+    (serious-condition (condition)
       (daemon-fail :message "A host timer callback failed."
                    :operation ':timer :cause condition))))
 
@@ -283,45 +285,73 @@ start or update live; notification wakes a blocked listener after publication."
             (sb-sys:wait-until-fd-usable
              descriptor ':input (and deadline (max 0 (- deadline (get-universal-time)))) nil))))))
 
-(-> daemon-runtime--serve (daemon-runtime) null)
-(defun daemon-runtime--serve (runtime)
-  "Accept requests until RUNTIME stops; never register a client after shutdown."
-  (loop
-   (when
-       (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
-         (daemon-runtime-stopping-p runtime))
-     (return))
-   (handler-case
-    (when (daemon-runtime--wait-for-client runtime)
-      (let ((socket (sb-bsd-sockets:socket-accept (daemon-runtime-listener runtime))))
-        (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
-          (if (or (daemon-runtime-stopping-p runtime)
+(-> daemon-runtime--accept (sb-bsd-sockets:socket) (or null sb-bsd-sockets:socket))
+(defun daemon-runtime--accept (listener)
+  "Accept a socket or return NIL after an interrupted or transient accept failure."
+  (handler-case
+      (sb-bsd-sockets:socket-accept listener)
+    (sb-bsd-sockets:socket-error (condition)
+      (unless (member (sb-bsd-sockets::socket-error-errno condition)
+                      #-win32
+                      (list sb-posix:eintr sb-posix:eagain sb-posix:ewouldblock
+                            sb-posix:econnaborted sb-posix:emfile sb-posix:enfile
+                            sb-posix:enobufs sb-posix:enomem)
+                      #+win32
+                      ;; WSAEINTR, WSAEMFILE, WSAEWOULDBLOCK, WSAECONNABORTED, WSAENOBUFS.
+                      '(10004 10024 10035 10053 10055))
+        (error condition))
+      nil)))
+
+(-> daemon-runtime--admit-client (daemon-runtime sb-bsd-sockets:socket) boolean)
+(defun daemon-runtime--admit-client (runtime socket)
+  "Transfer SOCKET to a request thread or close it. Return NIL if thread creation fails."
+  (let ((thread nil))
+    (unwind-protect
+         (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
+           (cond
+             ((or (daemon-runtime-stopping-p runtime)
                   (let ((limit (daemon-runtime-client-limit runtime)))
                     (and limit (>= (length (daemon-runtime-client-sockets runtime)) limit))))
-              ; mallet:suppress no-ignore-errors -- closing a refused client is best effort
-              (ignore-errors (sb-bsd-sockets:socket-close socket))
-              (handler-case
-               (let ((thread
-                      (bordeaux-threads:make-thread
-                       (lambda () (daemon-runtime--handle-client runtime socket)) :name
-                       "Image daemon request")))
-                 (push socket (daemon-runtime-client-sockets runtime))
-                 (push thread (daemon-runtime-client-threads runtime)))
-               (error (condition)
-                 ; mallet:suppress no-ignore-errors -- preserve the handler startup failure
-                 (ignore-errors (sb-bsd-sockets:socket-close socket))
-                 (error condition)))))))
-    (error (condition)
-           (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
-             (unless (daemon-runtime-stopping-p runtime)
-               (setf (daemon-runtime-failure runtime) condition)))
-           (handler-case
-            (when
-                (and (not (daemon-runtime-stopping-p runtime))
-                     (daemon-runtime-error-function runtime))
-              (funcall (daemon-runtime-error-function runtime) condition))
-            (error nil nil))
-           (return))))
+              t)
+             (t
+              ;; SBCL does not expose an errno for an OS thread creation failure.
+              (setf thread
+                    (handler-case
+                        (bordeaux-threads:make-thread
+                         (lambda () (daemon-runtime--handle-client runtime socket))
+                         :name "Image daemon request")
+                      (error () nil)))
+              (when thread
+                (push socket (daemon-runtime-client-sockets runtime))
+                (push thread (daemon-runtime-client-threads runtime)))
+              (not (null thread)))))
+      (unless thread
+        (sb-bsd-sockets:socket-close socket :abort t)))))
+
+(-> daemon-runtime--serve (daemon-runtime) null)
+(defun daemon-runtime--serve (runtime)
+  "Serve RUNTIME until it stops or the listener fails. Retry transient admission failures."
+  (loop with delay = 0.01
+        until (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
+                (daemon-runtime-stopping-p runtime))
+        do (handler-case
+               (when (daemon-runtime--wait-for-client runtime)
+                 (let ((socket (daemon-runtime--accept (daemon-runtime-listener runtime))))
+                   (if (and socket (daemon-runtime--admit-client runtime socket))
+                       (setf delay 0.01)
+                       (progn
+                        (sleep delay)
+                        (setf delay (min 0.1 (* 2 delay)))))))
+             (serious-condition (condition)
+               (let ((callback
+                       (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
+                         (unless (daemon-runtime-stopping-p runtime)
+                           (setf (daemon-runtime-failure runtime) condition)
+                           (daemon-runtime-error-function runtime)))))
+                 (when callback
+                   (handler-case (funcall callback condition)
+                     (serious-condition () nil))))
+               (return))))
   nil)
 
 (-> daemon-runtime-start (daemon-runtime) daemon-runtime)

@@ -163,6 +163,7 @@
   (test-identifiers)
   (test-identity-material)
   (test-response-deadline)
+  (test-daemon-call-options)
   (test-thread-stop-deadline)
   (test-relay-stop-recovery)
   (test-registry)

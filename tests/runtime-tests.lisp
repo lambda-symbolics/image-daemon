@@ -207,6 +207,51 @@
         (uiop/filesystem:delete-directory-tree root :validate t :if-does-not-exist
                                                ':ignore)))))
 
+(-> test-daemon-call-options () null)
+(defun test-daemon-call-options ()
+  "Test that a custom request tag works without adding a reply deadline."
+  (let ((socket            (make-instance 'sb-bsd-sockets:inet-socket
+                                          :type ':stream :protocol ':tcp))
+        (output            (make-string-output-stream))
+        (read-packet       (symbol-function 'daemon-read-packet))
+        (timeout           (make-condition 'sb-ext:timeout))
+        (expected-deadline '(nil nil nil))
+        (stream            nil))
+    (flet ((call (input &key timeout-p)
+             (setf stream (make-two-way-stream (make-string-input-stream input) output))
+             (call-with-replacement
+              'daemon-connect (lambda (port) (declare (ignore port)) (values socket stream))
+              (lambda ()
+                (call-with-replacement
+                 'daemon-read-packet
+                 (lambda (connection)
+                   (check (equal (nthcdr 2 (multiple-value-list (sb-sys:decode-timeout nil)))
+                                 expected-deadline)
+                          "the response read uses exactly the caller deadline")
+                   (if timeout-p (error timeout) (funcall read-packet connection)))
+                 (lambda ()
+                   (daemon-call 0 "capability" ':status :arguments '(:detail t)
+                                :request-tag ':custom-request :response-deadline-p nil)))))))
+      (unwind-protect
+           (let ((*daemon-connect-timeout-seconds* 5))
+             (check (equal (call (daemon-packet-string '(:ok))) '(:ok))
+                    "a custom-tagged call returns its reply")
+             (check (equal (daemon-read-packet
+                            (make-string-input-stream (get-output-stream-string output)))
+                           (list :custom-request :version image-daemon:*daemon-protocol-version*
+                                 :token "capability" :operation ':status :arguments '(:detail t)))
+                    "the request carries the selected tag and operation arguments")
+             (expect-failure (lambda () (call "")) ':status)
+             (sb-sys:with-deadline (:seconds 60)
+               (setf expected-deadline (nthcdr 2 (multiple-value-list (sb-sys:decode-timeout nil))))
+               (check (eq (handler-case (call "" :timeout-p t)
+                            (sb-ext:timeout (condition) condition))
+                          timeout)
+                      "a timeout in the response read propagates unchanged"))
+             (check (not (open-stream-p stream)) "a failed response read closes the stream"))
+        (sb-bsd-sockets:socket-close socket))))
+  nil)
+
 (-> test-runtime-ephemeral-and-hooks () t)
 (defun test-runtime-ephemeral-and-hooks ()
   "Exercise unpublished lifecycle and customizable protocol hooks."

@@ -1153,9 +1153,13 @@ operation :QUIESCE naming them."
       ; mallet:suppress no-ignore-errors -- shutdown continues when the listener close fails
       (ignore-errors (sb-bsd-sockets:socket-close listener)))
     (dolist (socket sockets)
-      ; mallet:suppress no-ignore-errors -- shutdown closes every client socket even when one close fails
-      (ignore-errors (sb-bsd-sockets:socket-close socket)))
+      ;; Shutdown wakes readers without closing a descriptor another thread is polling.
+      ; mallet:suppress no-ignore-errors -- a client may already have closed its connection
+      (ignore-errors (sb-bsd-sockets:socket-shutdown socket :direction ':io)))
     (let ((alive (eval--wait-for-threads threads timeout)))
+      (dolist (socket sockets)
+        ; mallet:suppress no-ignore-errors -- shutdown closes every client socket even when one close fails
+        (ignore-errors (sb-bsd-sockets:socket-close socket)))
       (when alive
         (eval--fail ':quiesce ':threads
                     "Evaluation endpoint threads did not stop before the deadline."

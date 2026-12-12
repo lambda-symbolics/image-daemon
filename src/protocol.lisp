@@ -264,29 +264,33 @@ received the condition. A broken frame still signals."
         (when skipped-function
           (funcall skipped-function condition))))))
 
-(-> daemon-read-response (stream keyword) list)
-(defun daemon-read-response (stream operation)
-  "Read one required response within the daemon transport deadline."
-  (handler-case
-      (sb-sys:with-deadline (:seconds *daemon-connect-timeout-seconds*)
-        (flet ((read-response ()
-                 "Read and require one complete response frame."
-                 (or (daemon-read-packet stream)
-                     (daemon-fail
-                      :message   "The daemon endpoint closed without a response."
-                      :operation operation))))
-          #-win32 (read-response)
-          ;; Windows socket reads bypass SBCL's deadline-aware readiness wait.
-          ;; Interrupt the read without extending an enclosing deadline.
-          #+win32
-          (multiple-value-bind (seconds microseconds) (sb-sys:decode-timeout nil)
-            (sb-ext:with-timeout (+ seconds (/ microseconds 1000000))
-              (read-response)))))
-    (sb-ext:timeout (condition)
-      (daemon-fail
-       :message   "The daemon endpoint did not respond in time."
-       :operation operation
-       :cause     condition))))
+(-> daemon-read-response (stream keyword &key (:deadline-p boolean)) list)
+(defun daemon-read-response (stream operation &key (deadline-p t))
+  "Read one required response for OPERATION from STREAM.
+
+If DEADLINE-P is NIL, add no response deadline and let any timeout propagate."
+  (flet ((read-response ()
+           "Read and require one complete response frame."
+           (or (daemon-read-packet stream)
+               (daemon-fail
+                :message   "The daemon endpoint closed without a response."
+                :operation operation))))
+    (if deadline-p
+        (handler-case
+            (sb-sys:with-deadline (:seconds *daemon-connect-timeout-seconds*)
+              #-win32 (read-response)
+              ;; Windows socket reads bypass SBCL's deadline-aware readiness wait.
+              ;; Interrupt the read without extending an enclosing deadline.
+              #+win32
+              (multiple-value-bind (seconds microseconds) (sb-sys:decode-timeout nil)
+                (sb-ext:with-timeout (+ seconds (/ microseconds 1000000))
+                  (read-response))))
+          (sb-ext:timeout (condition)
+            (daemon-fail
+             :message   "The daemon endpoint did not respond in time."
+             :operation operation
+             :cause     condition)))
+        (read-response))))
 
 
 ;;;; -- Loopback Transport --
@@ -329,12 +333,15 @@ received the condition. A broken frame still signals."
          :operation ':connect
          :cause     condition)))))
 
-(-> daemon-call (t t keyword &key (:arguments t)) list)
-(defun daemon-call (port token operation &key arguments)
-  "Perform one authenticated daemon OPERATION with ARGUMENTS and return its response.
+(-> daemon-call
+    (t t keyword &key (:arguments t) (:request-tag keyword) (:response-deadline-p boolean)) list)
+(defun daemon-call
+    (port token operation &key arguments (request-tag ':localgroup-request) (response-deadline-p t))
+  "Perform one authenticated daemon OPERATION with ARGUMENTS and return the response.
 
-The request frame keeps the historical :LOCALGROUP-REQUEST tag for
-compatibility with deployed endpoints."
+REQUEST-TAG is the first element of the request and defaults to :LOCALGROUP-REQUEST.
+If RESPONSE-DEADLINE-P is NIL, add no deadline for the reply.
+Connection attempts use the daemon transport deadline."
   (multiple-value-bind (socket stream)
       (daemon-connect port)
     (declare (ignore socket))
@@ -342,11 +349,11 @@ compatibility with deployed endpoints."
          (progn
            (daemon-write-packet
             stream
-            (list :localgroup-request
+            (list request-tag
                   :version *daemon-protocol-version*
                   :token     token
                   :operation operation
                   :arguments arguments))
-           (daemon-read-response stream operation))
+           (daemon-read-response stream operation :deadline-p response-deadline-p))
       ; mallet:suppress no-ignore-errors -- closing the finished connection must not mask the response or its failure
       (ignore-errors (close stream)))))

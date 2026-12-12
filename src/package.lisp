@@ -18,6 +18,13 @@ evaluation endpoints for Lisp image daemons.")
            #:handoff-ticket-launcher-pid
            #:handoff-ticket-delete
            #:handoff-launch-supervised
+           #:handoff-process-id
+           #:handoff-process-alive-p
+           #:handoff-process-terminate
+           #:handoff-process-wait
+           #:handoff-process-release
+           #:handoff-process-error
+           #:handoff-process-error-code
            #:daemon-endpoint-status
            #:daemon-wait-until
            #:daemon-attach-client-run
@@ -30,6 +37,7 @@ evaluation endpoints for Lisp image daemons.")
            #:daemon-runtime-start
            #:daemon-runtime-create
            #:daemon-runtime-publish-p
+           #:daemon-runtime-serve-connection
            #:daemon-runtime-request-valid-p
            #:daemon-runtime-error-response
            #:daemon-request-valid-p
@@ -81,6 +89,7 @@ evaluation endpoints for Lisp image daemons.")
            #:daemon-registry-pathname
            #:daemon-registry-record
            #:daemon-registry-record-p
+           #:daemon-registry-read-stream
            #:daemon-registry-read
            #:daemon-registry-call-with-lock
            #:daemon-process-state

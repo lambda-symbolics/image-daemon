@@ -23,6 +23,9 @@
   (declare (ignore runtime condition))
   '(:hook-error :seen t))
 
+(define-condition request-test-serious-condition (serious-condition) ()
+  (:documentation "A serious request failure that is not an ERROR."))
+
 (-> test-registry () t)
 (defun test-registry ()
   "Exercise ownership, malformed records, reconciliation and compare-and-delete."
@@ -204,6 +207,51 @@
         (uiop/filesystem:delete-directory-tree root :validate t :if-does-not-exist
                                                ':ignore)))))
 
+(-> test-daemon-call-options () null)
+(defun test-daemon-call-options ()
+  "Test that a custom request tag works without adding a reply deadline."
+  (let ((socket            (make-instance 'sb-bsd-sockets:inet-socket
+                                          :type ':stream :protocol ':tcp))
+        (output            (make-string-output-stream))
+        (read-packet       (symbol-function 'daemon-read-packet))
+        (timeout           (make-condition 'sb-ext:timeout))
+        (expected-deadline '(nil nil nil))
+        (stream            nil))
+    (flet ((call (input &key timeout-p)
+             (setf stream (make-two-way-stream (make-string-input-stream input) output))
+             (call-with-replacement
+              'daemon-connect (lambda (port) (declare (ignore port)) (values socket stream))
+              (lambda ()
+                (call-with-replacement
+                 'daemon-read-packet
+                 (lambda (connection)
+                   (check (equal (nthcdr 2 (multiple-value-list (sb-sys:decode-timeout nil)))
+                                 expected-deadline)
+                          "the response read uses exactly the caller deadline")
+                   (if timeout-p (error timeout) (funcall read-packet connection)))
+                 (lambda ()
+                   (daemon-call 0 "capability" ':status :arguments '(:detail t)
+                                :request-tag ':custom-request :response-deadline-p nil)))))))
+      (unwind-protect
+           (let ((*daemon-connect-timeout-seconds* 5))
+             (check (equal (call (daemon-packet-string '(:ok))) '(:ok))
+                    "a custom-tagged call returns its reply")
+             (check (equal (daemon-read-packet
+                            (make-string-input-stream (get-output-stream-string output)))
+                           (list :custom-request :version image-daemon:*daemon-protocol-version*
+                                 :token "capability" :operation ':status :arguments '(:detail t)))
+                    "the request carries the selected tag and operation arguments")
+             (expect-failure (lambda () (call "")) ':status)
+             (sb-sys:with-deadline (:seconds 60)
+               (setf expected-deadline (nthcdr 2 (multiple-value-list (sb-sys:decode-timeout nil))))
+               (check (eq (handler-case (call "" :timeout-p t)
+                            (sb-ext:timeout (condition) condition))
+                          timeout)
+                      "a timeout in the response read propagates unchanged"))
+             (check (not (open-stream-p stream)) "a failed response read closes the stream"))
+        (sb-bsd-sockets:socket-close socket))))
+  nil)
+
 (-> test-runtime-ephemeral-and-hooks () t)
 (defun test-runtime-ephemeral-and-hooks ()
   "Exercise unpublished lifecycle and customizable protocol hooks."
@@ -212,9 +260,13 @@
                                   (uiop/stream:temporary-directory))))
     (labels ((respond (runtime request &key socket stream)
                (declare (ignore runtime socket))
-               (if (eq (getf (rest request) :operation) ':explode)
-                   (daemon-fail :message "dispatch failed" :operation ':dispatch)
-                   (daemon-write-packet stream '(:ok :hook t))))
+               (case (getf (rest request) :operation)
+                 (:explode
+                  (daemon-fail :message "dispatch failed" :operation ':dispatch))
+                 (:serious-failure
+                  (error 'request-test-serious-condition))
+                 (otherwise
+                  (daemon-write-packet stream '(:ok :hook t)))))
 
              (call (request)
                (multiple-value-bind (socket stream)
@@ -257,6 +309,14 @@
                                    :token "capability" :operation :explode))
                            '(:hook-error :seen t))
                     "custom error responses handle callback failures")
+             (check (equal (call '(:custom-request :version 999
+                                   :token "capability" :operation :serious-failure))
+                           '(:hook-error :seen t))
+                    "the error response handles a serious request failure")
+             (check (equal (call '(:custom-request :version 999
+                                   :token "capability" :operation :status))
+                           '(:ok :hook t))
+                    "the listener serves the next request")
              (check (daemon-request-valid-p
                      '(:custom-request :version 999 :token "capability"
                        :operation :status)
@@ -536,4 +596,69 @@
             (ignore-errors (sb-bsd-sockets:socket-close (first client))))
           (when runtime (daemon-runtime-stop runtime))
           (transport-stop relay)))))
+  t)
+
+(defclass binary-runtime (daemon-runtime)
+  ()
+  (:documentation "A runtime for a single-octet test protocol."))
+
+(defmethod image-daemon:daemon-runtime-serve-connection ((runtime binary-runtime) socket)
+  "Reply to the test command on SOCKET. Command 1 waits for the client after replying."
+  (let* ((stream  (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
+                    (sb-bsd-sockets:socket-make-stream
+                     socket :input t :output t :element-type '(unsigned-byte 8)
+                     :buffering ':none)))
+         (command (read-byte stream nil)))
+    (case command
+      (#xff
+       (error 'request-test-serious-condition))
+      ((0 1)
+       (write-byte #xfe stream)
+       (finish-output stream)
+       (when (= command 1)
+         (read-byte stream nil))))))
+
+(-> test-runtime-binary-connection () t)
+(defun test-runtime-binary-connection ()
+  "Test that binary dispatch supports replies, contains failures and releases clients on stop."
+  (let ((runtime (daemon-runtime-create :publish-p        nil
+                                        :class            'binary-runtime
+                                        :request-function (constantly nil))))
+    (labels ((call (command receive)
+               "Send COMMAND to RUNTIME and call RECEIVE with the binary stream."
+               (let ((socket (make-instance 'sb-bsd-sockets:inet-socket
+                                            :type ':stream :protocol ':tcp)))
+                 (unwind-protect
+                      (progn
+                        (sb-bsd-sockets:socket-connect
+                         socket (sb-bsd-sockets:make-inet-address "127.0.0.1")
+                         (daemon-runtime-port runtime))
+                        (let ((stream (sb-bsd-sockets:socket-make-stream
+                                       socket :input t :output t
+                                       :element-type '(unsigned-byte 8) :buffering ':none)))
+                          (write-byte command stream)
+                          (finish-output stream)
+                          (unless (= command 1)
+                            (sb-bsd-sockets:socket-shutdown socket :direction ':output))
+                          (funcall receive stream)))
+                   (sb-bsd-sockets:socket-close socket :abort t)))))
+      (unwind-protect
+           (progn
+             (daemon-runtime-start runtime)
+             (call #xff (lambda (stream)
+                          (check (eq (read-byte stream nil ':eof) ':eof)
+                                 "a failed binary request closes without a Lisp error packet")))
+             (call 0 (lambda (stream)
+                       (check (eql (read-byte stream nil) #xfe)
+                              "the next binary request receives a reply")))
+             (call 1 (lambda (stream)
+                       (check (eql (read-byte stream nil) #xfe)
+                              "the binary client is admitted before stop")
+                       (daemon-runtime-stop runtime)
+                       (check (eq (read-byte stream nil ':eof) ':eof)
+                              "stop closes the admitted binary connection")))
+             (check (and (null (image-daemon:daemon-runtime-client-sockets runtime))
+                         (null (daemon-runtime-client-threads runtime)))
+                    "stop releases binary sockets and workers"))
+        (daemon-runtime-stop runtime))))
   t)

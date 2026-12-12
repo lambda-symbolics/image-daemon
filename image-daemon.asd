@@ -12,7 +12,7 @@
 
 (asdf:defsystem #:image-daemon/runtime
   :description "Persistent local services, discovery and terminal attachment."
-  :depends-on  (#:image-daemon #:sb-posix #:sexp-store #:ls-flock #:ls-compat/posix
+  :depends-on  (#:image-daemon #:sb-posix #:sexp-config #:sexp-store #:ls-flock #:ls-compat/posix
                 #:bordeaux-threads #:structlisp #:serapeum)
   :serial      t
   :components  ((:module     "src"
@@ -23,6 +23,8 @@
                               (:file "attachment")
                               (:file "runtime")
                               (:file "client")
+                              (:file "handoff-process")
+                              (:file "handoff-win32" :if-feature :win32)
                               (:file "handoff"))))
   :in-order-to ((asdf:test-op (asdf:test-op #:image-daemon/tests))))
 
@@ -46,6 +48,7 @@
                               (:file "tests")
                               (:file "thread-tests")
                               (:file "runtime-tests")
+                              (:file "registry-decoder-tests")
                               (:file "runtime-restart-tests")
                               (:file "attachment-tests")
                               (:file "attachment-failure-tests")
@@ -69,3 +72,13 @@
   :perform     (asdf:test-op (operation component)
                  (declare (ignore operation component))
                  (uiop:symbol-call '#:image-daemon/message-tests '#:run-tests)))
+
+(asdf:defsystem #:image-daemon/windows-handoff-tests
+  :description "Native Windows x86-64 supervised-process lifecycle tests."
+  :depends-on  (#:image-daemon/runtime)
+  :serial      t
+  :components  ((:file "tests/package")
+                (:file "tests/windows-handoff-tests"))
+  :perform     (asdf:test-op (operation component)
+                 (declare (ignore operation component))
+                 (uiop:symbol-call '#:image-daemon/tests '#:run-windows-handoff-tests)))

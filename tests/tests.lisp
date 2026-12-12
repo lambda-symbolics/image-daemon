@@ -168,6 +168,7 @@
   (test-registry)
   (test-registry-locking)
   (test-replay)
+  (test-relay-overflow)
   (test-localgroup-attachment-close-safety)
   (test-attachment-client-blocked-detach)
   (test-relay-finish-exit)

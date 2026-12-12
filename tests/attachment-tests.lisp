@@ -17,6 +17,41 @@
       (call-with-replacement (first (first replacements)) (second (first replacements))
                              (lambda () (call-with-replacements (rest replacements) function)))))
 
+(defclass detaching-observer (attachment)
+  ((relay :initarg :relay :reader observer-relay :documentation "Relay owning this observer.")
+   (released-p :initform nil :accessor observer-released-p :documentation "Whether release ran."))
+  (:default-initargs :mode ':read-only)
+  (:documentation "A deferred observer with host-managed membership and no writer."))
+
+(defmethod attachment-release-transport ((observer detaching-observer))
+  "Remove OBSERVER from its host, acquiring the relay lock."
+  (relay-detach (observer-relay observer) observer)
+  (setf (observer-released-p observer) t)
+  nil)
+
+(-> test-relay-overflow () t)
+(defun test-relay-overflow ()
+  "Exercise reentrant membership cleanup on failed admission and live overflow."
+  (let* ((relay   (relay-create))
+         (failed  (make-instance 'detaching-observer :relay relay))
+         (healthy (make-instance 'detaching-observer :relay relay))
+         (slow    (make-instance 'detaching-observer :relay relay)))
+    (let ((*attachment-queue-character-limit* 1))
+      (check (and (not (relay-attach relay failed)) (observer-released-p failed))
+             "handshake overflow releases the observer without holding the relay lock"))
+    (relay-attach relay healthy)
+    (relay-attach relay slow)
+    (structlisp:deque-clear (attachment-queue healthy))
+    (let ((*attachment-queue-character-limit* 64))
+      (transport-write relay "hello"))
+    (check (and (observer-released-p slow) (equal (relay-observers relay) (list healthy)))
+           "a full observer can detach on release")
+    (check (equal (daemon-read-packet
+                   (make-string-input-stream (structlisp:deque-pop-front (attachment-queue healthy))))
+                  '(:output "hello"))
+           "live output reaches the healthy observer after a peer overflows"))
+  t)
+
 (-> test-replay () t)
 (defun test-replay ()
   "Exercise handshake order, bounded replay and queue overflow."

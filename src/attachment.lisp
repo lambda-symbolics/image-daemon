@@ -387,9 +387,36 @@ failures propagate; the retained writer can be reaped by retrying."
     (relay--retire-attachments transport attachments :direct direct))
   transport)
 
+(-> relay--release-overflows (list) null)
+(defun relay--release-overflows (attachments)
+  "Release every overflowed transport before reporting the first failure."
+  (let ((failure nil))
+    (dolist (attachment attachments)
+      (handler-case (attachment-release-transport attachment)
+        (error (condition)
+          (unless failure (setf failure condition)))))
+    (when failure (error failure)))
+  nil)
+
+(defmacro with-relay-output ((send transport) &body body)
+  "Run BODY under TRANSPORT's lock with a local Boolean SEND function.
+Release overflowed attachments after unlocking, even on a nonlocal exit:
+a host release method may itself detach from this relay."
+  (let ((overflows (gensym "OVERFLOWS")))
+    `(let ((,overflows nil))
+       (flet ((,send (attachment packet)
+                (ecase (attachment-try-send attachment packet)
+                  (:accepted t)
+                  (:closed nil)
+                  (:overflow (push attachment ,overflows) nil))))
+         (unwind-protect
+              (bordeaux-threads:with-lock-held ((relay-lock ,transport))
+                ,@body)
+           (when ,overflows (relay--release-overflows ,overflows)))))))
+
 (defmethod transport-write ((transport relay) (text string))
   "Write trusted TEXT to the current terminal and every observer in exact order."
-  (bordeaux-threads:with-lock-held ((relay-lock transport))
+  (with-relay-output (send transport)
     (let ((direct (relay-direct-terminal transport))
           (attachments
            (remove-duplicates
@@ -401,7 +428,7 @@ failures propagate; the retained writer can be reaped by retrying."
       (dolist (chunk (relay--output-chunks text))
         (relay--retain-output transport chunk)
         (dolist (attachment attachments)
-          (attachment-send attachment (list :output chunk))))))
+          (send attachment (list :output chunk))))))
   nil)
 
 (defmethod transport-flush ((transport relay))
@@ -477,7 +504,7 @@ outside any shared transport lock. Otherwise revoke and close it before returnin
         (old-controller    nil)
         (direct            nil)
         (released-direct-p nil))
-    (bordeaux-threads:with-lock-held ((relay-lock transport))
+    (with-relay-output (send transport)
       (when
           (and (eq mode ':control)
                (or (relay-direct-terminal transport) (relay-controller transport)))
@@ -496,12 +523,11 @@ outside any shared transport lock. Otherwise revoke and close it before returnin
                   columns
                   (transport-columns transport))))
         (unless
-            (attachment-send attachment
-                             (list :attached :mode mode :session-id session-id :history history
-                                   :history-start
-                                   (- (relay-history-position transport) (length history))
-                                   :history-position (relay-history-position transport) :rows
-                                   next-rows :columns next-columns))
+            (send attachment
+                  (list :attached :mode mode :session-id session-id :history history
+                        :history-start (- (relay-history-position transport) (length history))
+                        :history-position (relay-history-position transport)
+                        :rows next-rows :columns next-columns))
           (return-from relay-attach (values nil nil nil)))
         (ecase mode
           (:read-only

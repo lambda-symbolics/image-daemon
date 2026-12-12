@@ -252,6 +252,8 @@ failures propagate; the retained writer can be reaped by retrying."
            (history :initform (structlisp:make-deque :weight-function #'length) :reader
             relay-history :type structlisp:deque :documentation
             "Bounded terminal output chunks with maintained character size.")
+           (history-offset :initform 0 :accessor relay-history-offset :type (integer 0)
+            :documentation "Evicted prefix of the first chunk, or zero for empty history.")
            (history-position :initform 0 :accessor relay-history-position :type (integer 0)
             :documentation "Total output characters retained, including evicted history.")
            (wake-function :initform nil :accessor relay-wake-function :type (option function)
@@ -284,23 +286,33 @@ failures propagate; the retained writer can be reaped by retrying."
   (let ((history (relay-history transport)))
     (structlisp:deque-push-back history text)
     (incf (relay-history-position transport) (length text))
-    (loop while (> (structlisp:deque-total-weight history)
-                   *relay-history-character-limit*)
-          for excess = (- (structlisp:deque-total-weight history)
-                          *relay-history-character-limit*)
-          for first = (structlisp:deque-front history)
-          do (if (<= (length first) excess)
-                 (structlisp:deque-pop-front history)
-                 (setf (structlisp:deque-ref history 0) (subseq first excess)))))
+    ;; Increasing the limit cannot restore a previously evicted prefix.
+    (let ((skip (max (relay-history-offset transport)
+                     (- (structlisp:deque-total-weight history) *relay-history-character-limit*))))
+      (loop while (and (plusp skip) (not (structlisp:deque-empty-p history))
+                       (>= skip (length (structlisp:deque-front history))))
+            do (decf skip (length (structlisp:deque-pop-front history))))
+      (setf (relay-history-offset transport) skip)))
   nil)
+
+(-> relay--copy-history (relay) string)
+(defun relay--copy-history (transport)
+  "Copy the visible part of each chunk once under TRANSPORT's relay lock."
+  (let* ((history (relay-history transport))
+         (offset  (relay-history-offset transport))
+         (text    (make-string (- (structlisp:deque-total-weight history) offset)))
+         (start   0))
+    (dotimes (index (structlisp:deque-count history) text)
+      (let ((chunk (structlisp:deque-ref history index)))
+        (replace text chunk :start1 start :start2 offset)
+        (incf start (- (length chunk) offset))
+        (setf offset 0)))))
 
 (-> relay-history-text (relay) string)
 (defun relay-history-text (transport)
   "Return a consistent copy of TERMINAL's retained rendered output."
   (bordeaux-threads:with-lock-held ((relay-lock transport))
-    (apply #'concatenate 'string
-           (cons ""
-                 (coerce (structlisp:deque->vector (relay-history transport)) 'list)))))
+    (relay--copy-history transport)))
 
 (defmethod transport-start ((transport relay))
   "Start TERMINAL's inherited direct transport when one exists."
@@ -510,10 +522,7 @@ outside any shared transport lock. Otherwise revoke and close it before returnin
                (or (relay-direct-terminal transport) (relay-controller transport)))
         (daemon-fail :message   "The localgroup session already has a controlling terminal."
                      :operation ':attach))
-      (let* ((history
-              (apply #'concatenate 'string
-                     (cons ""
-                           (coerce (structlisp:deque->vector (relay-history transport)) 'list))))
+      (let* ((history (relay--copy-history transport))
              (next-rows
               (if (and (not (eq mode ':read-only)) (plusp rows))
                   rows

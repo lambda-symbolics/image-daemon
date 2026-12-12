@@ -75,6 +75,23 @@
                (relay-detach relay observer))))
   t)
 
+(-> test-controller-geometry () t)
+(defun test-controller-geometry ()
+  "Verify independent defaults in both the handshake and the live relay."
+  (dolist (mode '(:control :take-over))
+    (loop for (options rows columns) in '((nil 30 90) ((:rows 40) 40 90)
+                                          ((:columns 120) 30 120) ((:rows nil :columns nil) 30 90))
+          do (let ((relay      (relay-create :rows 30 :columns 90))
+                   (controller (make-instance 'attachment :mode mode)))
+               (check (apply #'relay-attach relay controller options) "controller admitted")
+               (let* ((frame (structlisp:deque-pop-front (attachment-queue controller)))
+                      (data  (rest (daemon-read-packet (make-string-input-stream frame)))))
+                 (check (and (= rows (getf data :rows) (transport-rows relay))
+                             (= columns (getf data :columns) (transport-columns relay)))
+                        "missing dimensions inherit the current terminal size"))
+               (relay-detach relay controller))))
+  t)
+
 (-> test-replay () t)
 (defun test-replay ()
   "Exercise handshake order, bounded replay and queue overflow."

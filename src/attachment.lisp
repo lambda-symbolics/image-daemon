@@ -524,11 +524,11 @@ outside any shared transport lock. Otherwise revoke and close it before returnin
                      :operation ':attach))
       (let* ((history (relay--copy-history transport))
              (next-rows
-              (if (and (not (eq mode ':read-only)) (plusp rows))
+              (if (and (not (eq mode ':read-only)) rows (plusp rows))
                   rows
                   (transport-rows transport)))
              (next-columns
-              (if (and (not (eq mode ':read-only)) (plusp columns))
+              (if (and (not (eq mode ':read-only)) columns (plusp columns))
                   columns
                   (transport-columns transport))))
         (unless

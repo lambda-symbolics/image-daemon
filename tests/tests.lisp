@@ -170,6 +170,7 @@
   (test-replay)
   (test-incremental-replay)
   (test-relay-overflow)
+  (test-controller-geometry)
   (test-localgroup-attachment-close-safety)
   (test-attachment-client-blocked-detach)
   (test-relay-finish-exit)

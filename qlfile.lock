@@ -28,21 +28,21 @@
   :version "ql-2024-10-12"))
 ("sexp-store" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/sexp-store.git" :ref "4d38e6544d87412d99acef9f097272df41359eff")
-  :version "git-4d38e6544d87412d99acef9f097272df41359eff"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/sexp-store.git" :ref "42f181d06a7f862459652fe52d483c024e48a7c6")
+  :version "git-42f181d06a7f862459652fe52d483c024e48a7c6"))
 ("sexp-config" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/sexp-config.git" :ref "09e0b86650d08d98c7624ec525d346a41b98323c")
-  :version "git-09e0b86650d08d98c7624ec525d346a41b98323c"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/sexp-config.git" :ref "9d9b1cb490574efa0fefb0ed0ab912f04386d4e3")
+  :version "git-9d9b1cb490574efa0fefb0ed0ab912f04386d4e3"))
 ("ls-flock" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/ls-flock.git" :ref "0e3e0ada0f5b693cb3f32f46aefbb8dbebcc20f2")
-  :version "git-0e3e0ada0f5b693cb3f32f46aefbb8dbebcc20f2"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/ls-flock.git" :ref "5de17fb772921c80f30736b7da6ff072f3c6d99a")
+  :version "git-5de17fb772921c80f30736b7da6ff072f3c6d99a"))
 ("structlisp" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/structlisp.git" :ref "66bbfbe947b69f3105f71f5e4293637decc91746")
-  :version "git-66bbfbe947b69f3105f71f5e4293637decc91746"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/structlisp.git" :ref "ec25eaeef981c72279fe0352abe1de0e71a0248a")
+  :version "git-ec25eaeef981c72279fe0352abe1de0e71a0248a"))
 ("ls-compat" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/ls-compat.git" :ref "52c959f2bc00adc30f2970c2fd2226bd0c01730d")
-  :version "git-52c959f2bc00adc30f2970c2fd2226bd0c01730d"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/ls-compat.git" :ref "2f4f0d33456d0de8cc9625fe41eb255fcef53386")
+  :version "git-2f4f0d33456d0de8cc9625fe41eb255fcef53386"))

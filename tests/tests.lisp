@@ -188,6 +188,7 @@
   (test-runtime-attachment-cleanup)
   (test-runtime-lifecycle)
   (test-runtime-ephemeral-and-hooks)
+  (test-runtime-binary-connection)
   (test-runtime-ephemeral-failures)
   (test-runtime-start-rollback)
   (test-runtime-timer-restart)

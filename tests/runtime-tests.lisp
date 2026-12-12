@@ -597,3 +597,68 @@
           (when runtime (daemon-runtime-stop runtime))
           (transport-stop relay)))))
   t)
+
+(defclass binary-runtime (daemon-runtime)
+  ()
+  (:documentation "A runtime for a single-octet test protocol."))
+
+(defmethod image-daemon:daemon-runtime-serve-connection ((runtime binary-runtime) socket)
+  "Reply to the test command on SOCKET. Command 1 waits for the client after replying."
+  (let* ((stream  (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
+                    (sb-bsd-sockets:socket-make-stream
+                     socket :input t :output t :element-type '(unsigned-byte 8)
+                     :buffering ':none)))
+         (command (read-byte stream nil)))
+    (case command
+      (#xff
+       (error 'request-test-serious-condition))
+      ((0 1)
+       (write-byte #xfe stream)
+       (finish-output stream)
+       (when (= command 1)
+         (read-byte stream nil))))))
+
+(-> test-runtime-binary-connection () t)
+(defun test-runtime-binary-connection ()
+  "Test that binary dispatch supports replies, contains failures and releases clients on stop."
+  (let ((runtime (daemon-runtime-create :publish-p        nil
+                                        :class            'binary-runtime
+                                        :request-function (constantly nil))))
+    (labels ((call (command receive)
+               "Send COMMAND to RUNTIME and call RECEIVE with the binary stream."
+               (let ((socket (make-instance 'sb-bsd-sockets:inet-socket
+                                            :type ':stream :protocol ':tcp)))
+                 (unwind-protect
+                      (progn
+                        (sb-bsd-sockets:socket-connect
+                         socket (sb-bsd-sockets:make-inet-address "127.0.0.1")
+                         (daemon-runtime-port runtime))
+                        (let ((stream (sb-bsd-sockets:socket-make-stream
+                                       socket :input t :output t
+                                       :element-type '(unsigned-byte 8) :buffering ':none)))
+                          (write-byte command stream)
+                          (finish-output stream)
+                          (unless (= command 1)
+                            (sb-bsd-sockets:socket-shutdown socket :direction ':output))
+                          (funcall receive stream)))
+                   (sb-bsd-sockets:socket-close socket :abort t)))))
+      (unwind-protect
+           (progn
+             (daemon-runtime-start runtime)
+             (call #xff (lambda (stream)
+                          (check (eq (read-byte stream nil ':eof) ':eof)
+                                 "a failed binary request closes without a Lisp error packet")))
+             (call 0 (lambda (stream)
+                       (check (eql (read-byte stream nil) #xfe)
+                              "the next binary request receives a reply")))
+             (call 1 (lambda (stream)
+                       (check (eql (read-byte stream nil) #xfe)
+                              "the binary client is admitted before stop")
+                       (daemon-runtime-stop runtime)
+                       (check (eq (read-byte stream nil ':eof) ':eof)
+                              "stop closes the admitted binary connection")))
+             (check (and (null (image-daemon:daemon-runtime-client-sockets runtime))
+                         (null (daemon-runtime-client-threads runtime)))
+                    "stop releases binary sockets and workers"))
+        (daemon-runtime-stop runtime))))
+  t)

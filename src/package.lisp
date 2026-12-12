@@ -37,6 +37,7 @@ evaluation endpoints for Lisp image daemons.")
            #:daemon-runtime-start
            #:daemon-runtime-create
            #:daemon-runtime-publish-p
+           #:daemon-runtime-serve-connection
            #:daemon-runtime-request-valid-p
            #:daemon-runtime-error-response
            #:daemon-request-valid-p

@@ -174,30 +174,45 @@ start until DAEMON-RUNTIME-START."
   (declare (ignore runtime))
   nil)
 
+(defgeneric daemon-runtime-serve-connection (runtime socket)
+  (:documentation "Serve a client over the admitted SOCKET using the protocol for RUNTIME.
+Methods provide the framing, authentication and protocol error handling.
+The runtime owns the socket and closes it after the method returns or unwinds.
+DAEMON-RUNTIME-NOTIFY requires the default Lisp protocol or equivalent handling
+of its authenticated :RUNTIME-NOTIFY request."))
+
+(defmethod daemon-runtime-serve-connection ((runtime daemon-runtime) socket)
+  "Read and serve one authenticated Lisp request over SOCKET."
+  (let ((stream nil))
+    (handler-case
+        (progn
+          (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
+            (setf stream (daemon-socket-stream socket)))
+          (let ((request (daemon-runtime-read-request runtime stream)))
+            (unless (daemon-runtime-request-valid-p runtime request)
+              (daemon-fail :message   "The localgroup request was rejected."
+                           :operation ':request))
+            (if (eq (getf (rest request) :operation) ':runtime-notify)
+                (daemon-write-packet stream '(:runtime-notified))
+                (funcall (daemon-runtime-request-function runtime)
+                         runtime request :socket socket :stream stream))))
+      (serious-condition (condition)
+        (when stream
+          (handler-case
+              (daemon-write-packet stream (daemon-runtime-error-response runtime condition))
+            (serious-condition () nil)))))))
+
 (-> daemon-runtime--handle-client (daemon-runtime sb-bsd-sockets:socket) t)
 (defun daemon-runtime--handle-client (runtime socket)
-  "Serve one authenticated request and contain serious conditions in the request thread."
-  (let ((stream                         nil)
-        (*daemon-client-transport-lock* (daemon-runtime-lock runtime)))
+  "Serve an admitted SOCKET and release it from RUNTIME on exit."
+  (let ((*daemon-client-transport-lock* (daemon-runtime-lock runtime)))
     (unwind-protect
          (handler-case
-             (progn
-               (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
-                 (setf stream (daemon-socket-stream socket)))
-               (let ((request (daemon-runtime-read-request runtime stream)))
-                 (unless (daemon-runtime-request-valid-p runtime request)
-                   (daemon-fail :message   "The localgroup request was rejected."
-                                :operation ':request))
-                 (if (eq (getf (rest request) :operation) ':runtime-notify)
-                     (daemon-write-packet stream '(:runtime-notified))
-                     (funcall (daemon-runtime-request-function runtime)
-                              runtime request :socket socket :stream stream))))
-          (serious-condition (condition)
-            (when stream
-              (handler-case
-                  (daemon-write-packet
-                   stream (daemon-runtime-error-response runtime condition))
-                (serious-condition () nil)))))
+             ;; Admission registers the socket and worker under this lock.
+             (unless (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
+                       (daemon-runtime-stopping-p runtime))
+               (daemon-runtime-serve-connection runtime socket))
+           (serious-condition () nil))
       (bordeaux-threads:with-lock-held ((daemon-runtime-lock runtime))
         ;; Closing through SOCKET-CLOSE respects stream ownership after detach.
         ;; If closing fails, leave the socket registered for shutdown to retry.
